@@ -632,6 +632,14 @@ assert.equal(commaItems, 'a=b%2Cc,d');
 assert.deepEqual(qs.parse(commaItems, { comma: true }), { a: ['b,c', 'd'] });
 ```
 
+The `'comma'` format can not represent an object inside an array, so `stringify` throws a `TypeError` instead of losing its contents.
+Use another `arrayFormat`, or serialize the object yourself with a custom `encoder` or `filter`:
+
+```javascript
+assert.throws(function () { qs.stringify({ a: [{ b: 'c' }] }, { arrayFormat: 'comma' }); }, TypeError);
+assert.equal(qs.stringify({ a: [{ b: 'c' }] }, { arrayFormat: 'indices', encode: false }), 'a[0][b]=c');
+```
+
 When objects are stringified, by default they use bracket notation:
 
 ```javascript

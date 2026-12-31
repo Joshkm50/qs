@@ -14,6 +14,8 @@ var emptyTestCases = require('./empty-keys-cases').emptyTestCases;
 var hasProto = require('has-proto')();
 var hasBigInt = require('has-bigints')();
 
+var commaObjectError = /^TypeError: `arrayFormat: 'comma'` can not represent an object inside an array/;
+
 test('stringify()', function (t) {
     t.test('stringifies a querystring object', function (st) {
         st.equal(qs.stringify({ a: 'b' }), 'a=b');
@@ -1077,11 +1079,10 @@ test('stringify()', function (t) {
             'a[][b]=1&a[]=2&a[]=3',
             'brackets => brackets'
         );
-        st.equal(
-            qs.stringify({ a: [{ b: 1 }, 2, 3] }, { encodeValuesOnly: true, arrayFormat: 'comma' }),
-            '???',
-            'brackets => brackets',
-            { skip: 'TODO: figure out what this should do' }
+        st['throws'](
+            function () { qs.stringify({ a: [{ b: 1 }, 2, 3] }, { encodeValuesOnly: true, arrayFormat: 'comma' }); },
+            commaObjectError,
+            'comma => throws'
         );
         st.equal(
             qs.stringify({ a: [{ b: 1 }, 2, 3] }, { encodeValuesOnly: true }),
@@ -1289,49 +1290,76 @@ test('stringify()', function (t) {
         st.end();
     });
 
-    t.test('arrayFormat=comma: does not crash on entries with no callable `toString`', function (st) {
-        var json = JSON.parse('{ "a": ["b", { "toString": "x" }, "c"] }');
-        st.equal(qs.stringify(json, { arrayFormat: 'comma' }), 'a=b,%5Bobject%20Object%5D,c', 'JSON own `toString`');
-        st.equal(qs.stringify(json, { arrayFormat: 'comma', encode: false }), 'a=b,[object Object],c', 'with encode: false');
-        st.equal(
-            qs.stringify(json, { arrayFormat: 'comma', encodeValuesOnly: true }),
-            'a=b,%5Bobject%20Object%5D,c',
-            'with encodeValuesOnly'
+    t.test('arrayFormat=comma: throws on entries that would be written as `[object Object]`', function (st) {
+        st['throws'](
+            function () { qs.stringify({ a: [{ b: 1 }] }, { arrayFormat: 'comma' }); },
+            commaObjectError,
+            'plain object'
         );
-        st.equal(
-            qs.stringify(JSON.parse('{ "a": [{ "toString": "x" }] }'), { arrayFormat: 'comma', commaRoundTrip: true }),
-            'a%5B%5D=%5Bobject%20Object%5D',
+        st['throws'](
+            function () { qs.stringify({ a: ['b', { c: 1 }] }, { arrayFormat: 'comma', encode: false }); },
+            commaObjectError,
+            'with encode: false'
+        );
+        st['throws'](
+            function () { qs.stringify({ a: [{ b: 1 }] }, { arrayFormat: 'comma', commaRoundTrip: true }); },
+            commaObjectError,
             'with commaRoundTrip'
         );
-        st.equal(
-            qs.stringify(JSON.parse('{ "a": [{ "toString": "x" }] }'), { arrayFormat: 'comma' }),
-            qs.stringify({ a: [{ b: 1 }] }, { arrayFormat: 'comma' }),
-            'renders the same as a plain object entry'
+        st['throws'](
+            function () { qs.stringify({ a: [[1, [{ b: 1 }]], 'y'] }, { arrayFormat: 'comma' }); },
+            commaObjectError,
+            'in a nested array'
         );
-
-        st.equal(
-            qs.stringify(qs.parse('a[][b]=c', { plainObjects: true }), { arrayFormat: 'comma' }),
-            'a=%5Bobject%20Object%5D',
+        st['throws'](
+            function () { qs.stringify(JSON.parse('{ "a": ["b", { "toString": "x" }, "c"] }'), { arrayFormat: 'comma' }); },
+            commaObjectError,
+            'JSON own `toString`'
+        );
+        st['throws'](
+            function () { qs.stringify(qs.parse('a[][b]=c', { plainObjects: true }), { arrayFormat: 'comma' }); },
+            commaObjectError,
             'null-prototype entry from `parse` with plainObjects'
         );
-        st.equal(
-            qs.stringify(qs.parse('a[][b]=c', { plainObjects: true }), { arrayFormat: 'comma', encodeValuesOnly: true }),
-            'a=%5Bobject%20Object%5D',
-            'null-prototype entry from `parse` with plainObjects, with encodeValuesOnly'
-        );
-        st.equal(
-            qs.stringify(qs.parse('a[0][toString]=x', { allowPrototypes: true }), { arrayFormat: 'comma' }),
-            'a=%5Bobject%20Object%5D',
+        st['throws'](
+            function () { qs.stringify(qs.parse('a[0][toString]=x', { allowPrototypes: true }), { arrayFormat: 'comma' }); },
+            commaObjectError,
             'own `toString` entry from `parse` with allowPrototypes'
         );
 
-        var nested = JSON.parse('{ "a": [[1, [{ "toString": "x" }]], "y"] }');
-        st.equal(qs.stringify(nested, { arrayFormat: 'comma', encode: false }), 'a=1,[object Object],y', 'nested array');
-        st.equal(
-            qs.stringify(nested, { arrayFormat: 'comma', encodeValuesOnly: true }),
-            'a=1%2C%5Bobject%20Object%5D,y',
-            'nested array, with encodeValuesOnly'
+        var cyclicObject = [{ b: 1 }];
+        cyclicObject.unshift(cyclicObject);
+        st['throws'](
+            function () { qs.stringify({ a: cyclicObject }, { arrayFormat: 'comma' }); },
+            commaObjectError,
+            'in a cyclic array'
         );
+
+        st.end();
+    });
+
+    t.test('arrayFormat=comma: a custom `encoder` or `filter` can serialize object entries', function (st) {
+        var withObject = { a: [{ b: 1 }, 'c'] };
+        var toJSON = function (value) { return typeof value === 'object' ? JSON.stringify(value) : value; };
+
+        st.equal(
+            qs.stringify(withObject, { arrayFormat: 'comma', encodeValuesOnly: true, encoder: toJSON }),
+            'a={"b":1},c',
+            'encoder'
+        );
+        st.equal(
+            qs.stringify(withObject, {
+                arrayFormat: 'comma',
+                filter: function (prefix, value) { return Array.isArray(value) ? value.map(toJSON) : value; }
+            }),
+            'a=%7B%22b%22%3A1%7D,c',
+            'filter'
+        );
+
+        st.end();
+    });
+
+    t.test('arrayFormat=comma: entries with their own string form', function (st) {
         st.equal(qs.stringify({ a: [[1, 2], 3] }, { arrayFormat: 'comma', encode: false }), 'a=1,2,3', 'nested array is still flattened');
         st.equal(
             qs.stringify({ a: [[new Date(0)], 'x'] }, { arrayFormat: 'comma', encode: false }),
@@ -1359,11 +1387,11 @@ test('stringify()', function (t) {
             'a Date in a cyclic nested array is serialized, and the cycle joins as empty'
         );
 
-        var cyclic = [{ toString: 'x' }];
+        var cyclic = ['b'];
         cyclic[cyclic.length] = cyclic;
         st.equal(
             qs.stringify({ a: cyclic }, { arrayFormat: 'comma', encode: false }),
-            'a=[object Object],[object Object],',
+            'a=b,b,',
             'cyclic nested array joins its cycle as empty'
         );
 
@@ -1381,10 +1409,10 @@ test('stringify()', function (t) {
             'a=null',
             'null `valueOf` is still used'
         );
-        st.equal(
-            qs.stringify({ a: [{ toString: 'x', valueOf: function () { return {}; } }] }, { arrayFormat: 'comma' }),
-            'a=%5Bobject%20Object%5D',
-            'non-primitive `valueOf` falls back'
+        st['throws'](
+            function () { qs.stringify({ a: [{ toString: 'x', valueOf: function () { return {}; } }] }, { arrayFormat: 'comma' }); },
+            commaObjectError,
+            'non-primitive `valueOf` throws'
         );
 
         st.equal(
@@ -1430,9 +1458,9 @@ test('stringify()', function (t) {
             'function with no parameters'
         );
 
-        st.equal(
-            qs.stringify(JSON.parse('{ "a": ["b", { "length": 0 }, "c"] }'), { arrayFormat: 'comma', encodeValuesOnly: true }),
-            'a=b,%5Bobject%20Object%5D,c',
+        st['throws'](
+            function () { qs.stringify(JSON.parse('{ "a": ["b", { "length": 0 }, "c"] }'), { arrayFormat: 'comma', encodeValuesOnly: true }); },
+            commaObjectError,
             'JSON object with `length` 0'
         );
 
@@ -2403,11 +2431,10 @@ test('stringify()', function (t) {
         st.equal(qs.stringify(withArray, { encode: false, arrayFormat: 'brackets' }), 'a[b][][c]=d&a[b][][e]=f', 'array, bracket');
         st.equal(qs.stringify(withArray, { encode: false, arrayFormat: 'indices' }), 'a[b][0][c]=d&a[b][0][e]=f', 'array, indices');
         st.equal(qs.stringify(withArray, { encode: false, arrayFormat: 'repeat' }), 'a[b][c]=d&a[b][e]=f', 'array, repeat');
-        st.equal(
-            qs.stringify(withArray, { encode: false, arrayFormat: 'comma' }),
-            '???',
-            'array, comma',
-            { skip: 'TODO: figure out what this should do' }
+        st['throws'](
+            function () { qs.stringify(withArray, { encode: false, arrayFormat: 'comma' }); },
+            commaObjectError,
+            'array, comma'
         );
 
         st.end();
